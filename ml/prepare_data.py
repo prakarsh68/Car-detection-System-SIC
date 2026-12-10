@@ -49,7 +49,7 @@ BACKGROUND_DIR = "background_negatives"
 # that may contain cars). They are never used as negatives.
 EXCLUDED_NEGATIVE_CATEGORIES = {
     "car_side", "motorbikes", "airplanes", "ferry", "helicopter", "ketch", "schooner", "wheelchair",
-    "background_google",
+    "background_google", "stop_sign",
 }
 
 
