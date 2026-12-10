@@ -84,10 +84,12 @@ Optionally, add real non-car photos (e.g. Caltech-101 without vehicle categories
 
 ## 2. Train the model
 
-**Recommended: Google Colab (free GPU, ~30–45 min).** Open
+**Recommended: Google Colab (free GPU, roughly 30–60 min).** Zip your prepared
+`Stanford Dataset` folder (it now contains `labels.csv` and `background_negatives/`), upload
+the zip to a `car-detector` folder in Google Drive, then open
 [`notebooks/train_colab.ipynb`](notebooks/train_colab.ipynb) in Colab, select a T4 GPU and run
-all cells. It downloads the data with your Kaggle API token, prepares the splits, trains,
-evaluates and lets you download `best.pt` and the results. Put `best.pt` in `ml/models/`.
+all cells. It trains, evaluates and saves `best.pt` and `results.zip` back to that Drive
+folder. Put `best.pt` in `ml/models/`.
 
 **Locally** (works on CPU, but slowly):
 
