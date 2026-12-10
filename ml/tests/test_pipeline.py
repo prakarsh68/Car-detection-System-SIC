@@ -14,7 +14,8 @@ ML = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ML))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from dataset import CarDetectionDataset, hflip, random_crop_keep_box, random_zoom_out  # noqa: E402
+from dataset import (CarDetectionDataset, box_from_unit, box_to_unit, hflip, paste_on_background,  # noqa: E402
+                     preprocess, random_crop_keep_box, random_zoom_out)
 from make_fake_dataset import make, make_classes_layout  # noqa: E402
 from prepare_data import background_patch, read_annotations  # noqa: E402
 from model import CarDetector, box_iou_pairwise, decode_boxes, detection_loss  # noqa: E402
@@ -101,6 +102,7 @@ def test_csv_annotations_are_converted_like_mat(tmp_path):
 
 def test_dataset_outputs(data):
     ds = CarDetectionDataset(data / "labels.csv", data, "train", train=True)
+    assert ds.augment.backgrounds, "negatives should be used as paste backgrounds"
     for i in range(len(ds)):
         x, box, has_car = ds[i]
         assert x.shape == (3, 224, 224)
@@ -122,6 +124,38 @@ def test_augmentations_move_box_with_image():
             assert out.getpixel((x1 + 1, y1 + 1)) == (255, 255, 255), fn.__name__
             assert out.getpixel((x2 - 2, y2 - 2)) == (255, 255, 255), fn.__name__
             assert out.getpixel((x1 + (x2 - x1) // 2, y1 + (y2 - y1) // 2)) == (255, 255, 255)
+
+
+def test_paste_on_background_box_matches_car():
+    random.seed(0)
+    img = Image.new("RGB", (200, 100), (0, 0, 0))
+    img.paste((255, 255, 255), (50, 20, 120, 70))
+    bg = Image.new("RGB", (300, 120), (0, 0, 255))
+    for _ in range(20):
+        out, box = paste_on_background(img, [50.0, 20.0, 120.0, 70.0], bg)
+        x1, y1, x2, y2 = (int(v) for v in box)
+        assert 0 <= x1 < x2 <= out.size[0] and 0 <= y1 < y2 <= out.size[1]
+        assert out.getpixel(((x1 + x2) // 2, (y1 + y2) // 2)) == (255, 255, 255)
+        assert out.getpixel((x1 - 1, y1)) == (0, 0, 255) if x1 > 0 else True
+
+
+@pytest.mark.parametrize("mode", ["letterbox", "stretch"])
+@pytest.mark.parametrize("size", [(400, 200), (200, 400), (300, 300), (1023, 77)])
+def test_box_round_trip_and_alignment(mode, size):
+    w, h = size
+    box = [w * 0.2, h * 0.3, w * 0.7, h * 0.9]
+    unit = box_to_unit(box, w, h, 224, mode)
+    assert all(0 <= v <= 1 for v in unit)
+    back = box_from_unit(unit, w, h, 224, mode)
+    assert all(abs(a - b) < 1e-6 * max(w, h) + 1e-6 for a, b in zip(box, back))
+    # the box lands on the same pixels in the model input
+    img = Image.new("RGB", size, (0, 0, 0))
+    img.paste((255, 255, 255), tuple(int(round(v)) for v in box))
+    x = preprocess(img, 224, mode)
+    cx, cy = int((unit[0] + unit[2]) / 2 * 224), int((unit[1] + unit[3]) / 2 * 224)
+    assert x[:, cy, cx].mean() > 1.5  # white after normalisation
+    if mode == "letterbox" and w != h:
+        assert x[:, 0, 0].abs().max() < 0.02 or x[:, 223, 223].abs().max() < 0.02  # mean-colour padding
 
 
 def test_model_and_loss():

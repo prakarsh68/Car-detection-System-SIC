@@ -1,14 +1,23 @@
 """PyTorch Dataset for car detection (one box + car/no-car label per image).
 
-Every image is converted to RGB, resized to img_size x img_size and normalised with the
-ImageNet mean/std. Boxes are returned as (x1, y1, x2, y2) in 0-1 coordinates of the
-resized image. Negatives get a zero box and has_car = 0.
+Every image is converted to RGB and resized to img_size x img_size, then normalised with
+the ImageNet mean/std. Two resize modes:
+
+    letterbox (default): keep the aspect ratio and pad to a square with the mean colour,
+                         so portrait photos are not squashed
+    stretch:             resize straight to the square (used by older checkpoints)
+
+Boxes are returned as (x1, y1, x2, y2) in 0-1 coordinates of the square model input.
+Use box_to_unit / box_from_unit to convert between pixels of the original image and
+these coordinates. Negatives get a zero box and has_car = 0.
 
 Training augmentation (boxes are transformed together with the image):
+    - paste the car onto a "no car" background at a random size and place (small cars)
     - random crop that keeps the whole car (zoom in / shift)
-    - random zoom out onto a padded canvas (smaller car, shift)
+    - random zoom out onto a padded canvas of varied shape (smaller car, other framings)
     - horizontal flip
-    - colour jitter and occasional grayscale
+    - colour jitter, occasional grayscale
+    - random erasing of small rectangles (partly hidden cars)
 """
 
 from __future__ import annotations
@@ -25,7 +34,8 @@ from torchvision.transforms import functional as TF
 
 IMAGENET_MEAN = (0.485, 0.456, 0.406)
 IMAGENET_STD = (0.229, 0.224, 0.225)
-_FILL = tuple(int(255 * m) for m in IMAGENET_MEAN)
+_FILL = tuple(int(round(255 * m)) for m in IMAGENET_MEAN)
+RESIZE_MODES = ("letterbox", "stretch")
 
 
 def load_rgb(path: str | Path) -> Image.Image:
@@ -34,10 +44,43 @@ def load_rgb(path: str | Path) -> Image.Image:
         return img.convert("RGB")
 
 
-def preprocess(img: Image.Image, img_size: int = 224) -> torch.Tensor:
-    """Resize (stretch) to img_size x img_size and normalise. Used for training and inference."""
-    img = img.resize((img_size, img_size), Image.BILINEAR)
-    return TF.normalize(TF.to_tensor(img), IMAGENET_MEAN, IMAGENET_STD)
+# --------------------------------------------------------------------------- resizing
+def resize_params(w: int, h: int, size: int, mode: str = "letterbox"):
+    """Return (scale_x, scale_y, pad_x, pad_y) that map original pixels to model-input pixels."""
+    if mode == "stretch":
+        return size / w, size / h, 0, 0
+    if mode != "letterbox":
+        raise ValueError(f"unknown resize mode {mode!r}")
+    s = size / max(w, h)
+    nw, nh = max(1, round(w * s)), max(1, round(h * s))
+    return nw / w, nh / h, (size - nw) // 2, (size - nh) // 2
+
+
+def preprocess(img: Image.Image, img_size: int = 224, mode: str = "letterbox") -> torch.Tensor:
+    """Resize to img_size x img_size (letterbox or stretch) and normalise. Used for training and inference."""
+    w, h = img.size
+    sx, sy, px, py = resize_params(w, h, img_size, mode)
+    resized = img.resize((max(1, round(w * sx)), max(1, round(h * sy))), Image.BILINEAR)
+    if mode == "letterbox":
+        canvas = Image.new("RGB", (img_size, img_size), _FILL)
+        canvas.paste(resized, (px, py))
+        resized = canvas
+    return TF.normalize(TF.to_tensor(resized), IMAGENET_MEAN, IMAGENET_STD)
+
+
+def box_to_unit(box, w: int, h: int, size: int = 224, mode: str = "letterbox") -> list[float]:
+    """Pixel box of a w x h image -> 0-1 box in the model input."""
+    sx, sy, px, py = resize_params(w, h, size, mode)
+    x1, y1, x2, y2 = box
+    return [(x1 * sx + px) / size, (y1 * sy + py) / size, (x2 * sx + px) / size, (y2 * sy + py) / size]
+
+
+def box_from_unit(box, w: int, h: int, size: int = 224, mode: str = "letterbox") -> list[float]:
+    """0-1 box in the model input -> pixel box of the w x h image, clipped to the image."""
+    sx, sy, px, py = resize_params(w, h, size, mode)
+    x1, y1, x2, y2 = (float(v) * size for v in box)
+    out = [(x1 - px) / sx, (y1 - py) / sy, (x2 - px) / sx, (y2 - py) / sy]
+    return [min(max(out[0], 0.0), w), min(max(out[1], 0.0), h), min(max(out[2], 0.0), w), min(max(out[3], 0.0), h)]
 
 
 # --------------------------------------------------------------------------- augmentation
@@ -59,17 +102,35 @@ def random_crop_keep_box(img, box, min_scale=0.6):
     return img, [x1 - ox, y1 - oy, x2 - ox, y2 - oy]
 
 
-def random_zoom_out(img, box, max_ratio=1.6):
-    """Place the image on a larger mean-coloured canvas so the car becomes smaller."""
+def random_zoom_out(img, box, max_ratio=2.5):
+    """Place the image on a larger mean-coloured canvas (independent width/height ratios)."""
     w, h = img.size
-    r = random.uniform(1.0, max_ratio)
-    nw, nh = int(w * r), int(h * r)
+    nw, nh = int(w * random.uniform(1.0, max_ratio)), int(h * random.uniform(1.0, max_ratio))
     ox, oy = random.randint(0, nw - w), random.randint(0, nh - h)
     canvas = Image.new("RGB", (nw, nh), _FILL)
     canvas.paste(img, (ox, oy))
     if box is not None:
         box = [box[0] + ox, box[1] + oy, box[2] + ox, box[3] + oy]
     return canvas, box
+
+
+def paste_on_background(img, box, background, min_frac=0.12, max_frac=0.6):
+    """Cut the car out of `img` and paste it onto `background` at a random size and place."""
+    x1, y1, x2, y2 = (int(round(v)) for v in box)
+    car = img.crop((x1, y1, max(x2, x1 + 1), max(y2, y1 + 1)))
+    bg_w, bg_h = background.size
+    long_side = random.uniform(400, 800)
+    s = long_side / max(bg_w, bg_h)
+    bg = background.resize((max(1, round(bg_w * s)), max(1, round(bg_h * s))), Image.BILINEAR)
+    bw, bh = bg.size
+    cw, ch = car.size
+    scale = random.uniform(min_frac, max_frac) * bw / cw
+    scale = min(scale, 0.9 * bh / ch, 0.9 * bw / cw)
+    cw, ch = max(8, round(cw * scale)), max(8, round(ch * scale))
+    car = car.resize((cw, ch), Image.BILINEAR)
+    px, py = random.randint(0, max(0, bw - cw)), random.randint(0, max(0, bh - ch))
+    bg.paste(car, (px, py))
+    return bg, [float(px), float(py), float(px + cw), float(py + ch)]
 
 
 def hflip(img, box):
@@ -81,12 +142,16 @@ def hflip(img, box):
 
 
 class TrainAugment:
-    def __init__(self, p_crop=0.5, p_zoom_out=0.3, p_flip=0.5):
-        self.p_crop, self.p_zoom_out, self.p_flip = p_crop, p_zoom_out, p_flip
+    def __init__(self, backgrounds: list[Path] | None = None, p_paste=0.25, p_crop=0.4, p_zoom_out=0.4,
+                 p_flip=0.5):
+        self.backgrounds = backgrounds or []
+        self.p_paste, self.p_crop, self.p_zoom_out, self.p_flip = p_paste, p_crop, p_zoom_out, p_flip
         self.color = T.Compose([T.ColorJitter(0.3, 0.3, 0.3, 0.05), T.RandomGrayscale(p=0.05)])
 
     def __call__(self, img, box):
-        if random.random() < self.p_crop:
+        if box is not None and self.backgrounds and random.random() < self.p_paste:
+            img, box = paste_on_background(img, box, load_rgb(random.choice(self.backgrounds)))
+        elif random.random() < self.p_crop:
             img, box = random_crop_keep_box(img, box)
         elif random.random() < self.p_zoom_out:
             img, box = random_zoom_out(img, box)
@@ -106,6 +171,9 @@ class CarDetectionDataset(Dataset):
         train: bool = False,
         limit: int | None = None,
         seed: int = 0,
+        resize: str = "letterbox",
+        paste: bool = True,
+        erase: bool = True,
     ):
         df = pd.read_csv(csv_path)
         df = df[df["split"] == split].reset_index(drop=True)
@@ -116,7 +184,13 @@ class CarDetectionDataset(Dataset):
         self.df = df
         self.root = Path(data_root)
         self.img_size = img_size
-        self.augment = TrainAugment() if train else None
+        self.resize = resize
+        self.augment = self.erase = None
+        if train:
+            backgrounds = [self.root / f for f in df.loc[df["has_car"] == 0, "filename"]] if paste else []
+            self.augment = TrainAugment(backgrounds)
+            if erase:
+                self.erase = T.RandomErasing(p=0.3, scale=(0.02, 0.12), ratio=(0.3, 3.3), value=0)
 
     def __len__(self) -> int:
         return len(self.df)
@@ -136,8 +210,15 @@ class CarDetectionDataset(Dataset):
 
         w, h = img.size
         if box is not None:
-            norm = torch.tensor([box[0] / w, box[1] / h, box[2] / w, box[3] / h], dtype=torch.float32)
+            norm = torch.tensor(box_to_unit(box, w, h, self.img_size, self.resize), dtype=torch.float32)
             norm = norm.clamp(0.0, 1.0)
         else:
             norm = torch.zeros(4, dtype=torch.float32)
-        return preprocess(img, self.img_size), norm, torch.tensor(float(has_car))
+        x = preprocess(img, self.img_size, self.resize)
+        if self.erase is not None:
+            x = self.erase(x)
+        return x, norm, torch.tensor(float(has_car))
+
+    def image_size(self, idx: int) -> tuple[int, int]:
+        with Image.open(self.root / self.df.iloc[idx]["filename"]) as im:
+            return im.size

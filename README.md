@@ -107,8 +107,13 @@ python evaluate.py --data-root "../Stanford Dataset"   # writes results/
 
 Training details:
 
-- Input 224 × 224 RGB, ImageNet normalisation. Augmentation (train only): crop that keeps the
-  whole car, zoom-out, horizontal flip (box flipped too), colour jitter, occasional grayscale.
+- Input 224 × 224 RGB, ImageNet normalisation. Images are **letterboxed** (aspect ratio kept,
+  padded with the mean colour), so portrait photos are not squashed (`--resize stretch` for the
+  old behaviour).
+- Augmentation (train only): the car **pasted onto a "no car" background** at a random small
+  size and position, crop that keeps the whole car, zoom-out to varied shapes, horizontal flip
+  (box flipped too), colour jitter, occasional grayscale, and **random erasing** of small
+  rectangles (partly hidden cars).
 - Loss: `BCE(objectness) + λ · (Smooth-L1 + GIoU)(box)`, λ = 2. The box loss uses only images
   with a car; negatives are up-weighted in the BCE to balance ~7,300 cars against ~1,200 negatives.
 - Stage 1: backbone frozen, heads trained with AdamW, lr 1e-3, 10 epochs.

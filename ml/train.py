@@ -129,6 +129,10 @@ def main() -> None:
                    help="number of MobileNetV2 blocks (of 19) to fine-tune in stage 2")
     p.add_argument("--batch-size", type=int, default=64)
     p.add_argument("--img-size", type=int, default=224)
+    p.add_argument("--resize", choices=["letterbox", "stretch"], default="letterbox",
+                   help="letterbox keeps the aspect ratio and pads; stretch squashes to a square")
+    p.add_argument("--no-paste", action="store_true", help="disable pasting cars onto background patches")
+    p.add_argument("--no-erase", action="store_true", help="disable random erasing")
     p.add_argument("--lambda-box", type=float, default=2.0)
     p.add_argument("--hidden", type=int, default=256)
     p.add_argument("--dropout", type=float, default=0.3)
@@ -146,8 +150,10 @@ def main() -> None:
     csv_path = args.csv or args.data_root / "labels.csv"
     args.out_dir.mkdir(parents=True, exist_ok=True)
 
-    train_ds = CarDetectionDataset(csv_path, args.data_root, "train", args.img_size, train=True, limit=args.limit)
-    val_ds = CarDetectionDataset(csv_path, args.data_root, "val", args.img_size, train=False, limit=args.limit)
+    train_ds = CarDetectionDataset(csv_path, args.data_root, "train", args.img_size, train=True, limit=args.limit,
+                                   resize=args.resize, paste=not args.no_paste, erase=not args.no_erase)
+    val_ds = CarDetectionDataset(csv_path, args.data_root, "val", args.img_size, train=False, limit=args.limit,
+                                 resize=args.resize)
     n_pos = int(train_ds.has_car.sum())
     n_neg = len(train_ds) - n_pos
     neg_weight = n_pos / n_neg if n_neg else 1.0
@@ -165,6 +171,7 @@ def main() -> None:
     config = {
         "arch": "mobilenet_v2",
         "img_size": args.img_size,
+        "resize": args.resize,
         "hidden": args.hidden,
         "dropout": args.dropout,
         "mean": IMAGENET_MEAN,

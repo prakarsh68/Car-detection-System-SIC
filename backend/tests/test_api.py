@@ -101,3 +101,19 @@ def test_missing_model(monkeypatch, tmp_path):
         assert c.get("/health").json()["model_loaded"] is False
         r = c.post("/predict", files={"file": ("car.jpg", image_bytes(), "image/jpeg")})
         assert r.status_code == 503
+
+
+def test_letterbox_checkpoint_portrait_image(tmp_path, monkeypatch):
+    path = tmp_path / "lb.pt"
+    torch.save({"model": CarDetector(pretrained=False).state_dict(),
+                "config": {"img_size": 224, "resize": "letterbox", "threshold": 0.0}, "epoch": 1}, path)
+    monkeypatch.setenv("MODEL_PATH", str(path))
+    import main
+    importlib.reload(main)
+    with TestClient(main.app) as c:
+        assert c.app.state.detector.resize == "letterbox"
+        r = c.post("/predict", files={"file": ("p.jpg", image_bytes(size=(300, 600)), "image/jpeg")})
+        body = r.json()
+        assert body["image_size"] == {"width": 300, "height": 600}
+        b = body["box"]
+        assert 0 <= b["x1"] < b["x2"] <= 300 and 0 <= b["y1"] < b["y2"] <= 600

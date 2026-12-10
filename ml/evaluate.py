@@ -28,7 +28,7 @@ import numpy as np  # noqa: E402
 import torch  # noqa: E402
 from torch.utils.data import DataLoader  # noqa: E402
 
-from dataset import CarDetectionDataset, load_rgb  # noqa: E402
+from dataset import CarDetectionDataset, box_from_unit, load_rgb  # noqa: E402
 from model import box_iou_pairwise, build_model_from_checkpoint, decode_boxes  # noqa: E402
 from train import pick_device  # noqa: E402
 
@@ -122,8 +122,9 @@ def plot_confusion(cm: dict, out: Path) -> None:
     plt.close(fig)
 
 
-def plot_grid(items, data_root: Path, out: Path, title: str, cols: int = 4) -> None:
-    """items: list of dicts with filename, prob, and optional pred/gt boxes (0-1) and iou."""
+def plot_grid(items, data_root: Path, out: Path, title: str, cols: int = 4, img_size: int = 224,
+              resize: str = "letterbox") -> None:
+    """items: list of dicts with filename, prob, and optional pred/gt boxes (0-1 model input) and iou."""
     if not items:
         return
     rows = (len(items) + cols - 1) // cols
@@ -138,7 +139,7 @@ def plot_grid(items, data_root: Path, out: Path, title: str, cols: int = 4) -> N
         for key, color in (("gt", "lime"), ("pred", "red")):
             b = it.get(key)
             if b is not None:
-                x1, y1, x2, y2 = b[0] * w, b[1] * h, b[2] * w, b[3] * h
+                x1, y1, x2, y2 = box_from_unit(b, w, h, img_size, resize)
                 ax.add_patch(patches.Rectangle((x1, y1), x2 - x1, y2 - y1, fill=False, color=color, lw=2))
         label = f"p(car)={it['prob']:.2f}"
         if it.get("iou") is not None:
@@ -212,7 +213,8 @@ def main() -> None:
     threshold = args.threshold if args.threshold is not None else cfg.get("threshold", 0.5)
     csv_path = args.csv or args.data_root / "labels.csv"
 
-    ds = CarDetectionDataset(csv_path, args.data_root, args.split, cfg.get("img_size", 224), limit=args.limit)
+    img_size, resize = cfg.get("img_size", 224), cfg.get("resize", "stretch")
+    ds = CarDetectionDataset(csv_path, args.data_root, args.split, img_size, limit=args.limit, resize=resize)
     loader = DataLoader(ds, batch_size=args.batch_size, num_workers=args.workers, shuffle=False)
     print(f"evaluating {args.checkpoint} (epoch {ckpt.get('epoch')}) on {len(ds)} {args.split} images ({device})")
     boxes, probs, gts, labels = predict(model, loader, device)
@@ -249,14 +251,15 @@ def main() -> None:
 
     k = args.n_samples
     plot_grid([item(i) for i in rng.sample(pos_idx, min(k, len(pos_idx)))], args.data_root,
-              args.out_dir / "test_predictions.png", "Random test images with a car")
+              args.out_dir / "test_predictions.png", "Random test images with a car", img_size=img_size, resize=resize)
     rejected = [i for i in neg_idx if probs[i] < threshold]
     plot_grid([item(i) for i in rng.sample(rejected, min(k, len(rejected)))], args.data_root,
-              args.out_dir / "rejected_negatives.png", "Correctly rejected non-car images")
+              args.out_dir / "rejected_negatives.png", "Correctly rejected non-car images", img_size=img_size,
+              resize=resize)
     errors = [i for i in range(len(ds)) if (probs[i] >= threshold) != (labels[i] > 0.5)]
     worst_loc = sorted(pos_idx, key=lambda i: ious.get(i, 1.0))[: k // 2]
     plot_grid([item(i) for i in (rng.sample(errors, min(k // 2, len(errors))) + worst_loc)], args.data_root,
-              args.out_dir / "errors.png", "Misclassified images and worst boxes")
+              args.out_dir / "errors.png", "Misclassified images and worst boxes", img_size=img_size, resize=resize)
     print(f"plots written to {args.out_dir}")
 
 
