@@ -1,0 +1,8 @@
+torch>=2.2
+torchvision>=0.17
+numpy>=1.26
+pandas>=2.0
+scipy>=1.11
+pillow>=10.0
+matplotlib>=3.8
+pytest>=8.0

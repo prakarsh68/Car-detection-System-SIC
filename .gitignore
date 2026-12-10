@@ -1,0 +1,23 @@
+# Python
+__pycache__/
+*.pyc
+.pytest_cache/
+.venv/
+venv/
+
+# Data and model weights (too large for git; see README)
+ml/data/*
+!ml/data/.gitkeep
+ml/models/*.pt
+ml/models/*.pth
+
+# Frontend
+frontend/node_modules/
+frontend/dist/
+frontend/.env
+frontend/.env.local
+
+# Misc
+.DS_Store
+.ipynb_checkpoints/
+kaggle.json
