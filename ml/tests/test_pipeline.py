@@ -207,3 +207,19 @@ def test_train_and_evaluate(data, tmp_path):
                                      if r["split"] == "test" and r["has_car"] == "0")
     for name in ("results.md", "training_curves.png", "confusion_matrix.png", "test_predictions.png"):
         assert (res / name).exists(), name
+
+
+def test_choose_threshold_prefers_finding_cars():
+    import numpy as np
+    from tune_threshold import choose_threshold
+
+    thresholds = np.round(np.arange(0.05, 0.951, 0.05), 2)
+    val_cars = np.array([0.99] * 95 + [0.45, 0.40, 0.30, 0.20, 0.10])
+    val_neg = np.array([0.01] * 90 + [0.12, 0.18, 0.22, 0.28, 0.33, 0.6, 0.7, 0.8, 0.9, 0.95])
+    t, _ = choose_threshold([val_cars], [val_neg], 0.95, thresholds)
+    # 0.30 would let 6% of no-car images through; 0.35 and 0.40 both find 97 cars -> the safer 0.40
+    assert t == 0.40
+    t, _ = choose_threshold([val_cars], [val_neg], 0.90, thresholds)
+    assert t == 0.10  # a looser false-alarm budget lets every car through
+    t, _ = choose_threshold([val_cars], [np.array([0.99])], 0.95, thresholds)
+    assert t is None  # impossible target
