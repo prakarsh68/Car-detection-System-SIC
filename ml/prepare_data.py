@@ -45,12 +45,14 @@ from PIL import Image
 IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".bmp", ".webp"}
 BACKGROUND_DIR = "background_negatives"
 
-# Caltech-101 categories that contain cars or other vehicles (or random web images
-# that may contain cars). They are never used as negatives.
-EXCLUDED_NEGATIVE_CATEGORIES = {
-    "car_side", "motorbikes", "airplanes", "ferry", "helicopter", "ketch", "schooner", "wheelchair",
-    "background_google", "stop_sign",
-}
+# Caltech-101 categories that show cars or may contain them (random web images, street
+# scenes). They are never used as negatives.
+EXCLUDED_NEGATIVE_CATEGORIES = {"car_side", "background_google", "stop_sign"}
+
+# Vehicles that are not cars: wheels, bodywork and roads, but no car. These are the hardest
+# "no car" examples, so --n-hard-negatives adds extra images from them on top of the
+# evenly spread --n-negatives.
+HARD_NEGATIVE_CATEGORIES = {"motorbikes", "airplanes", "helicopter", "ferry", "ketch", "schooner", "wheelchair"}
 
 
 # --------------------------------------------------------------------------- discovery
@@ -224,6 +226,7 @@ def build_rows(
     n_background: int = 0,
     val_fraction: float = 0.1,
     seed: int = 42,
+    n_hard: int = 0,
 ) -> list[dict]:
     rng = random.Random(seed)
     rows: list[dict] = []
@@ -267,8 +270,18 @@ def build_rows(
         n_made = sum(1 for r in rows if r["has_car"] == 0)
         print(f"cut {n_made} background patches into {bg_dir}")
 
-    if neg_dir is not None and n_negatives > 0:
-        negs = sample_negatives(list_negative_images(neg_dir), n_negatives, rng)
+    if neg_dir is not None and (n_negatives > 0 or n_hard > 0):
+        by_cat = list_negative_images(neg_dir)
+        negs = sample_negatives(by_cat, n_negatives, rng) if n_negatives > 0 else []
+        if n_hard > 0:
+            taken = set(negs)
+            hard = {c: [p for p in paths if p not in taken] for c, paths in by_cat.items()
+                    if c.lower() in HARD_NEGATIVE_CATEGORIES}
+            extra = sample_negatives(hard, n_hard, rng)
+            print(f"added {len(extra)} extra 'no car' images from vehicle categories: "
+                  + ", ".join(sorted(hard)))
+            negs += extra
+            rng.shuffle(negs)  # spread the extra vehicles over train / val / test
         n_tr, n_va = int(round(len(negs) * 0.8)), int(round(len(negs) * 0.1))
         for j, path in enumerate(negs):
             rows.append(_neg_row(rel(path), "train" if j < n_tr else "val" if j < n_tr + n_va else "test"))
@@ -349,6 +362,9 @@ def main() -> None:
                    help="cut N 'no car' patches from the background of Stanford Cars images")
     p.add_argument("--neg-dir", type=Path, help="optional folder of images without cars, e.g. 101_ObjectCategories")
     p.add_argument("--n-negatives", type=int, default=1500, help="how many images to take from --neg-dir")
+    p.add_argument("--n-hard-negatives", type=int, default=0,
+                   help="extra --neg-dir images from vehicle categories that are not cars (motorbikes, "
+                        "airplanes, helicopters, boats, wheelchairs)")
     p.add_argument("--val-fraction", type=float, default=0.1)
     p.add_argument("--seed", type=int, default=42)
     p.add_argument("--out", type=Path, help="output CSV (default: <data-root>/labels.csv)")
@@ -379,7 +395,8 @@ def main() -> None:
               "add --background-negatives 1500")
 
     rows = build_rows(root, train_dir, test_dir, train_annos, test_annos, neg_dir,
-                      args.n_negatives, args.background_negatives, args.val_fraction, args.seed)
+                      args.n_negatives, args.background_negatives, args.val_fraction, args.seed,
+                      n_hard=args.n_hard_negatives)
     out = args.out or root / "labels.csv"
     write_csv(rows, out)
     print(f"wrote {len(rows)} rows to {out}")

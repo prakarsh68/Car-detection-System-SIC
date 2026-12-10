@@ -14,8 +14,9 @@ ML = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ML))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from dataset import (CarDetectionDataset, box_from_unit, box_to_unit, hflip, paste_on_background,  # noqa: E402
-                     preprocess, random_crop_keep_box, random_zoom_out)
+from dataset import (CarDetectionDataset, box_from_unit, box_to_unit, degrade, hflip,  # noqa: E402
+                     occlude_with_patch, paste_on_background, preprocess, random_crop_keep_box,
+                     random_zoom_out)
 from make_fake_dataset import make, make_classes_layout  # noqa: E402
 from prepare_data import background_patch, read_annotations  # noqa: E402
 from model import CarDetector, box_iou_pairwise, decode_boxes, detection_loss  # noqa: E402
@@ -98,6 +99,29 @@ def test_csv_annotations_are_converted_like_mat(tmp_path):
     assert read_annotations(f)[0] == {"fname": "00001.jpg", "x1": 38.0, "y1": 115.0, "x2": 569.0, "y2": 375.0}
     f.write_text("fname,x1,y1,x2,y2,class\n00001.jpg,39,116,569,375,14\n")  # header is skipped
     assert len(read_annotations(f)) == 1
+
+
+def test_hard_negatives_come_from_vehicle_categories(tmp_path):
+    root = make(tmp_path / "d", n_train=20, n_test=10, n_neg=10)
+    run("prepare_data.py", "--data-root", root, "--n-negatives", "4", "--n-hard-negatives", "5")
+    negs = [r["filename"] for r in csv.DictReader(open(root / "labels.csv")) if r["has_car"] == "0"]
+    assert len(negs) == 9 and len(set(negs)) == 9  # no image used twice
+    assert sum("/Motorbikes/" in f for f in negs) >= 5
+    assert not any("car_side" in f for f in negs)
+
+
+def test_occlusion_and_degrade_keep_size_and_box():
+    random.seed(3)
+    img = Image.new("RGB", (200, 100), (255, 255, 255))
+    src = Image.new("RGB", (80, 60), (0, 128, 0))
+    box = [40.0, 20.0, 160.0, 90.0]
+    for _ in range(20):
+        out = occlude_with_patch(img, box, src)
+        assert out.size == img.size
+        green = [(x, y) for x in range(0, 200, 2) for y in range(0, 100, 2) if out.getpixel((x, y)) == (0, 128, 0)]
+        assert green, "something must be pasted"
+        assert all(40 <= x < 160 and 20 <= y < 90 for x, y in green), "patch must stay inside the box"
+        assert degrade(img).size == img.size
 
 
 def test_dataset_outputs(data):

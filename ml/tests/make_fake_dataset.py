@@ -88,8 +88,10 @@ def make(out: Path, n_train=60, n_test=30, n_neg=40, seed=0) -> Path:
     _write_split(out / "stanford_cars" / "cars_test",
                  out / "stanford_cars" / "devkit" / "cars_test_annos_withlabels.mat", n_test, rng)
     neg_root = out / "caltech101" / "101_ObjectCategories"
-    for cat in ("noise", "circles", "car_side"):  # car_side must be excluded by prepare_data
+    for cat in ("noise", "circles", "car_side", "Motorbikes"):  # car_side must be excluded by prepare_data
         (neg_root / cat).mkdir(parents=True, exist_ok=True)
+    for i in range(12):  # a vehicle category that is a valid (hard) negative
+        _neg_image(rng).save(neg_root / "Motorbikes" / f"image_{i:04d}.jpg")
     for i in range(n_neg):
         _neg_image(rng).save(neg_root / ("noise" if i % 2 else "circles") / f"image_{i:04d}.jpg")
     _car_image(rng)[0].save(neg_root / "car_side" / "image_0001.jpg")

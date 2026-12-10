@@ -17,6 +17,8 @@ Training augmentation (boxes are transformed together with the image):
     - random zoom out onto a padded canvas of varied shape (smaller car, other framings)
     - horizontal flip
     - colour jitter, occasional grayscale
+    - blur and lower contrast (rain, fog, low-quality photos)
+    - a piece of a real "no car" photo pasted over part of the car (leaves, people, objects)
     - random erasing of small rectangles (partly hidden cars)
 """
 
@@ -27,7 +29,7 @@ from pathlib import Path
 
 import pandas as pd
 import torch
-from PIL import Image
+from PIL import Image, ImageEnhance, ImageFilter
 from torch.utils.data import Dataset
 from torchvision import transforms as T
 from torchvision.transforms import functional as TF
@@ -133,6 +135,37 @@ def paste_on_background(img, box, background, min_frac=0.12, max_frac=0.6):
     return bg, [float(px), float(py), float(px + cw), float(py + ch)]
 
 
+def occlude_with_patch(img, box, source, min_cover=0.15, max_cover=0.45):
+    """Paste a piece of `source` (a no-car photo) over part of the car; the box stays the same."""
+    x1, y1, x2, y2 = box
+    bw, bh = x2 - x1, y2 - y1
+    if bw < 8 or bh < 8:
+        return img
+    area = random.uniform(min_cover, max_cover) * bw * bh
+    aspect = random.uniform(0.4, 2.5)
+    pw = int(min(bw, max(4, (area * aspect) ** 0.5)))
+    ph = int(min(bh, max(4, (area / aspect) ** 0.5)))
+    sw, sh = source.size
+    cw, ch = min(sw, max(4, int(pw * random.uniform(0.5, 1.5)))), min(sh, max(4, int(ph * random.uniform(0.5, 1.5))))
+    sx, sy = random.randint(0, sw - cw), random.randint(0, sh - ch)
+    piece = source.crop((sx, sy, sx + cw, sy + ch)).resize((pw, ph), Image.BILINEAR)
+    # place it fully inside the box
+    px = int(x1 + random.uniform(0, bw - pw))
+    py = int(y1 + random.uniform(0, bh - ph))
+    img = img.copy()
+    img.paste(piece, (px, py))
+    return img
+
+
+def degrade(img):
+    """Blur and/or lower contrast, like a photo through rain, fog or a dirty window."""
+    if random.random() < 0.7:
+        img = img.filter(ImageFilter.GaussianBlur(radius=random.uniform(0.02, 0.012 * max(img.size))))
+    if random.random() < 0.6:
+        img = ImageEnhance.Contrast(img).enhance(random.uniform(0.4, 0.85))
+    return img
+
+
 def hflip(img, box):
     w = img.size[0]
     img = img.transpose(Image.FLIP_LEFT_RIGHT)
@@ -143,9 +176,10 @@ def hflip(img, box):
 
 class TrainAugment:
     def __init__(self, backgrounds: list[Path] | None = None, p_paste=0.25, p_crop=0.4, p_zoom_out=0.4,
-                 p_flip=0.5):
+                 p_flip=0.5, p_occlude=0.25, p_degrade=0.2):
         self.backgrounds = backgrounds or []
         self.p_paste, self.p_crop, self.p_zoom_out, self.p_flip = p_paste, p_crop, p_zoom_out, p_flip
+        self.p_occlude, self.p_degrade = p_occlude, p_degrade
         self.color = T.Compose([T.ColorJitter(0.3, 0.3, 0.3, 0.05), T.RandomGrayscale(p=0.05)])
 
     def __call__(self, img, box):
@@ -157,6 +191,10 @@ class TrainAugment:
             img, box = random_zoom_out(img, box)
         if random.random() < self.p_flip:
             img, box = hflip(img, box)
+        if box is not None and self.backgrounds and random.random() < self.p_occlude:
+            img = occlude_with_patch(img, box, load_rgb(random.choice(self.backgrounds)))
+        if random.random() < self.p_degrade:
+            img = degrade(img)
         return self.color(img), box
 
 
