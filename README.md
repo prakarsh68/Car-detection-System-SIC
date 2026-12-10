@@ -16,15 +16,21 @@ React app (Vite) --POST /predict (image)-->  FastAPI backend  -->  PyTorch model
 
 ## Results
 
-> Fill this table in from `ml/results/results.md` after training (see [Training](#2-train-the-model)).
+Test set: the official Stanford Cars test split (8,041 car images) + 150 "no car" background
+patches. Trained on one laptop RTX 5050 GPU in about 36 minutes (10 + 15 epochs).
 
 | Metric (test set) | Target | Result |
 |---|---|---|
-| Mean IoU (car images) | ≥ 0.85 | – |
-| Detection accuracy, IoU ≥ 0.5 | | – |
-| Detection accuracy, IoU ≥ 0.75 | | – |
-| Car / no-car accuracy | ≥ 97% | – |
-| Precision / recall / F1 (car) | | – |
+| Mean IoU (car images) | ≥ 0.85 | **0.890** (median 0.914) |
+| Detection accuracy, IoU ≥ 0.5 | | 99.23% |
+| Detection accuracy, IoU ≥ 0.75 | | 93.67% |
+| Car / no-car accuracy | ≥ 97% | **99.90%** |
+| Precision / recall / F1 (car) | | 0.9999 / 0.9991 / 0.9995 |
+| No-car images rejected (specificity) | | 99.33% (149 / 150) |
+
+Confusion matrix at threshold 0.5: 8,034 cars found, 7 cars missed, 149 no-car patches rejected,
+1 false alarm. Only 150 test images have no car, and they are background patches from car photos,
+so the no-car figures are a rough estimate; see [Limitations](#limitations).
 
 ## Repository layout
 

@@ -1,7 +1,7 @@
 # Project report: Car Detection with a CNN on the Stanford Cars Dataset
 
-> Sections marked **TODO** need the numbers and figures from your training run
-> (`ml/results/`). Everything else describes the system as built.
+> The figures referred to below are in `ml/results/` after running `evaluate.py`.
+> Sections still marked **TODO** need your own screenshots and manual test notes.
 
 ## 1. Problem statement
 
@@ -14,25 +14,28 @@ drawing a box. The task combines **binary classification** (car present or not) 
 
 | | Images | Source |
 |---|---|---|
-| Stanford Cars, official training set | 8,144 | Krause et al., 2013 (Kaggle copy with devkit) |
+| Stanford Cars, official training set | 8,144 | Krause et al., 2013 (Kaggle "by classes folder" copy) |
 | Stanford Cars, official test set | 8,041 | same |
-| Negatives (no car) | ~1,500 | Caltech-101, non-vehicle categories |
+| "No car" background patches | 1,500 | cut from the same Stanford Cars photos |
 
-Each Stanford Cars image has exactly one box (`bbox_x1, bbox_y1, bbox_x2, bbox_y2`, 1-based
-and inclusive in the `.mat` files; converted to 0-based pixel edges). The 196 make/model
-labels are not used. Caltech-101 categories that show vehicles (`car_side`, `Motorbikes`,
-`airplanes`, `ferry`, `helicopter`, `ketch`, `schooner`, `wheelchair`) and the random
-`BACKGROUND_Google` images are excluded; negatives are sampled evenly across the remaining
-categories.
+Each Stanford Cars image has exactly one box (x1, y1, x2, y2; 1-based and inclusive in
+`anno_train.csv` / `anno_test.csv`, converted to 0-based pixel edges). The 196 make/model
+labels are not used.
 
-| Split | Car images | No-car images |
-|---|---|---|
-| Train | 90% of official train (~7,330) | 80% of negatives (~1,200) |
-| Validation | 10% of official train (~814) | 10% (~150) |
-| Test | official test (8,041) | 10% (~150) |
+Every Stanford Cars image contains a car, so the "no car" examples the objectness head needs
+were made from the dataset itself: for 1,500 images, a patch is cut from the background
+(left, right, above or below the car, with a 2% margin, at least 64 px on each side and an
+aspect ratio of at most 2:1) so that it never overlaps the labelled box. Patches are cut only
+from images of the same split, so no test photo contributes to training.
 
-**TODO:** replace with the exact counts printed by `prepare_data.py`, and include
-`results/label_check.png`.
+| Split | Car images | No-car patches | Total |
+|---|---|---|---|
+| Train | 7,330 (90% of official train) | 1,200 | 8,530 |
+| Validation | 814 (10% of official train) | 150 | 964 |
+| Test | 8,041 (official test) | 150 | 8,191 |
+
+The labels were checked visually by drawing the boxes on 20 random images
+(`results/label_check.png`).
 
 ## 3. Architecture
 
@@ -62,25 +65,60 @@ first step. Coordinates are sorted (x1 ≤ x2, y1 ≤ y2) before the loss and at
 - **Stage 2:** last 6 of the 19 MobileNetV2 blocks unfrozen, lr 1e-4, 15 epochs.
 - Batch size 64, mixed precision on GPU. Model selection: best validation mean IoU.
 
-**TODO:** hardware used and training time; include `results/training_curves.png`.
+Training ran on a laptop NVIDIA GeForce RTX 5050 (PyTorch with CUDA, mixed precision) and took
+about 36 minutes: roughly 75–80 s per epoch. With the backbone frozen, validation mean IoU
+rose from 0.763 to 0.804. Fine-tuning then raised it to 0.890 by the last epoch, still improving
+slowly. Validation scores stayed slightly above training scores throughout, because training
+images are augmented and pass through dropout; there is no sign of overfitting. The best
+checkpoint (epoch 25) is `models/best.pt`.
+
+| Epoch | Stage | Val loss | Val mean IoU | Val IoU ≥ 0.5 | Val objectness acc. |
+|---|---|---|---|---|---|
+| 1 | heads only | 0.533 | 0.763 | 95.8% | 97.9% |
+| 10 | heads only | 0.389 | 0.804 | 97.4% | 99.9% |
+| 11 | fine-tuning | 0.367 | 0.821 | 98.2% | 99.3% |
+| 15 | fine-tuning | 0.251 | 0.871 | 99.3% | 99.8% |
+| 25 | fine-tuning | 0.209 | **0.890** | 99.8% | 100% |
+
+See `results/training_curves.png`.
 
 ## 5. Results
 
-**TODO:** copy the tables from `results/results.md`.
+Test set: 8,191 images (8,041 with a car, 150 without). Objectness threshold 0.5.
 
 | Metric (test set) | Target | Result |
 |---|---|---|
-| Mean IoU | ≥ 0.85 | |
-| IoU ≥ 0.5 | | |
-| IoU ≥ 0.75 | | |
-| Car / no-car accuracy | ≥ 97% | |
-| Precision / Recall / F1 | | |
+| Mean IoU | ≥ 0.85 | **0.8899** |
+| Median IoU | | 0.9138 |
+| Detection accuracy (IoU ≥ 0.5) | | 99.23% |
+| Detection accuracy (IoU ≥ 0.75) | | 93.67% |
+| Car / no-car accuracy | ≥ 97% | **99.90%** |
+| Precision | | 0.9999 |
+| Recall | | 0.9991 |
+| F1 | | 0.9995 |
+| Specificity (no-car images rejected) | | 99.33% |
+
+| | predicted no car | predicted car |
+|---|---|---|
+| **actual no car** | 149 | 1 |
+| **actual car** | 7 | 8,034 |
+
+Both targets of the project plan are met. Test results (mean IoU 0.890) equal the validation
+results, so the model generalises to the unseen official test split.
 
 Figures: `confusion_matrix.png`, `test_predictions.png` (green = true box, red = predicted),
 `rejected_negatives.png`, `errors.png`.
 
-**TODO:** short discussion: where does it fail (see `errors.png`)? Is the threshold of 0.5
-a good trade-off between missed cars and false alarms?
+**Discussion.** Localization is very reliable: 99.2% of boxes overlap the true box by at least
+half, and 93.7% by at least three quarters. The no-car figures need care. Only 150 test
+images have no car, so one error moves specificity by 0.7 percentage points. These images are
+background patches from car photos, which are easier to tell apart from car photos than
+arbitrary non-car images, so the 99.3% is an optimistic estimate for real-world photos. The
+manual tests below check this. With only 7 missed cars and 1 false alarm, the threshold of
+0.5 is a reasonable default.
+
+**TODO:** look at `errors.png` and describe the typical failures (for example cars cut off by
+the frame, unusual viewpoints, very dark images).
 
 ## 6. Application
 
