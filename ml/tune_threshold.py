@@ -34,7 +34,7 @@ from dataset import CarDetectionDataset, preprocess
 from model import build_model_from_checkpoint
 from train import pick_device
 
-IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".bmp", ".webp"}
+IMAGE_EXTS = {".jpg", ".jpeg", ".jfif", ".png", ".bmp", ".webp", ".avif"}
 
 
 @torch.no_grad()
@@ -49,13 +49,27 @@ def score_split(model, ds, device, batch_size, workers) -> tuple[np.ndarray, np.
 
 @torch.no_grad()
 def score_folder(model, folder: Path, device, img_size, resize) -> tuple[np.ndarray, list[Path]]:
-    paths = sorted(p for p in folder.rglob("*") if p.suffix.lower() in IMAGE_EXTS)
-    probs = []
-    for p in paths:
-        with Image.open(p) as im:
-            img = ImageOps.exif_transpose(im).convert("RGB")  # same as the backend
+    if not folder.is_dir():
+        raise SystemExit(f"folder not found: {folder}")
+    files = sorted(p for p in folder.rglob("*") if p.is_file())
+    skipped = [p for p in files if p.suffix.lower() not in IMAGE_EXTS]
+    probs, paths = [], []
+    for p in files:
+        if p.suffix.lower() not in IMAGE_EXTS:
+            continue
+        try:
+            with Image.open(p) as im:
+                img = ImageOps.exif_transpose(im).convert("RGB")  # same as the backend
+        except Exception as exc:  # unreadable or unsupported file: report it and go on
+            print(f"warning: cannot read {p}: {exc}")
+            skipped.append(p)
+            continue
         _, logit = model(preprocess(img, img_size, resize).unsqueeze(0).to(device))
         probs.append(float(torch.sigmoid(logit.float())[0]))
+        paths.append(p)
+    if skipped:
+        print(f"{folder}: skipped {len(skipped)} file(s) that are not readable images: "
+              + ", ".join(p.name for p in skipped[:10]) + (" ..." if len(skipped) > 10 else ""))
     return np.array(probs), paths
 
 
@@ -109,7 +123,8 @@ def main() -> None:
         if folder is not None:
             probs, paths = score_folder(model, folder, device, img_size, resize)
             if len(probs) == 0:
-                raise SystemExit(f"no images found in {folder}")
+                raise SystemExit(f"no images found in {folder}. Supported: {', '.join(sorted(IMAGE_EXTS))}. "
+                                 "Convert other formats (e.g. .heic) to .jpg first.")
             groups[key] = probs
             named[key] = (probs, paths)
 
