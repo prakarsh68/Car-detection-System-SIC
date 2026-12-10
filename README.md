@@ -53,26 +53,34 @@ docs/
 
 ## 1. Get the data
 
-| Data | Where | Notes |
-|---|---|---|
-| Stanford Cars (16,185 images, one box each) | Kaggle copy that includes the devkit, e.g. `eduardo4jesus/stanford-cars-dataset` | The original Stanford download page is usually offline. You need the images plus `cars_train_annos.mat` and `cars_test_annos_withlabels.mat` (or `cars_test_annos.mat`, which has the same boxes). |
-| Negatives (≈1,500 images without cars) | Caltech-101, e.g. Kaggle `imbikramsaha/caltech-101` | Vehicle categories (`car_side`, `Motorbikes`, `airplanes`, ships, …) and `BACKGROUND_Google` are excluded automatically. |
+Download Stanford Cars (16,185 images, one box each) from Kaggle, for example the
+"Stanford Car Dataset by classes folder" copy, and unzip it, e.g. into `Stanford Dataset/` at
+the repo root (this folder is git-ignored). Both common layouts are supported and found
+automatically:
 
-Unzip everything anywhere under `ml/data/`. `prepare_data.py` finds the files by name, so the
-exact folder layout does not matter:
+- **by classes folder:** `anno_train.csv`, `anno_test.csv`, `car_data/car_data/train/<model>/*.jpg`,
+  `car_data/car_data/test/<model>/*.jpg`
+- **devkit:** `cars_train/`, `cars_test/`, `cars_train_annos.mat`, `cars_test_annos_withlabels.mat`
+
+Every Stanford Cars image contains a car, so the "no car" examples are **background patches cut
+from the same photos** (areas that do not touch the car's box):
 
 ```bash
 cd ml
 pip install -r requirements.txt
-python prepare_data.py --data-root data --visual-check 20
+python prepare_data.py --data-root "../Stanford Dataset" --background-negatives 1500 --visual-check 20
 ```
 
-This writes `data/labels.csv` (`filename, has_car, x1, y1, x2, y2, split`) and
-`results/label_check.png` with the boxes drawn on 20 random images so you can confirm they
-line up. Splits: **train** = 90% of the official training set + 80% of the negatives;
-**val** = the other 10% + 10% of the negatives; **test** = the official test set + the
-remaining 10% of the negatives. If auto-discovery fails, pass `--train-dir`, `--test-dir`,
-`--train-annos`, `--test-annos` and `--neg-dir` explicitly.
+This writes `labels.csv` (`filename, has_car, x1, y1, x2, y2, split`) into the data folder, the
+patches into `background_negatives/`, and `results/label_check.png` with the boxes drawn on
+20 random images (plus a few negatives) so you can confirm they line up. Splits:
+**train** = 90% of the official training set + 80% of the negatives; **val** = the other 10% +
+10% of the negatives; **test** = the official test set + the remaining 10%. Patches are always
+cut from images of the same split.
+
+Optionally, add real non-car photos (e.g. Caltech-101 without vehicle categories) with
+`--neg-dir path/to/folder`. If auto-discovery fails, pass `--train-dir`, `--test-dir`,
+`--train-annos` and `--test-annos` explicitly.
 
 ## 2. Train the model
 
@@ -85,8 +93,8 @@ evaluates and lets you download `best.pt` and the results. Put `best.pt` in `ml/
 
 ```bash
 cd ml
-python train.py --data-root data            # stage 1: 10 epochs, stage 2: 15 epochs
-python evaluate.py --data-root data         # writes results/
+python train.py --data-root "../Stanford Dataset"      # stage 1: 10 epochs, stage 2: 15 epochs
+python evaluate.py --data-root "../Stanford Dataset"   # writes results/
 ```
 
 Training details:
@@ -157,8 +165,10 @@ downloads and no trained weights.
   several labelled cars per image would fix this.
 - Stanford Cars photos mostly show one large, clearly visible car, so very small, distant or
   heavily hidden cars may be missed.
-- The objectness head only knows the negatives it was trained on; unusual non-car images
-  (e.g. trucks, toy cars, car-like objects) can still be misjudged.
+- The "no car" examples are background patches from the same car photos (roads, sky,
+  showrooms), so the objectness head has never seen people, animals, food, etc. Such images
+  can still be misjudged; adding real non-car photos with `--neg-dir` would help. A patch can
+  also occasionally contain part of another car in the background.
 
 Possible extensions: Grad-CAM heatmap, a third head for make/model (196 classes), Docker Compose.
 

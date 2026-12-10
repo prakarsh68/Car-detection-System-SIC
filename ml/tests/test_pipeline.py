@@ -15,7 +15,8 @@ sys.path.insert(0, str(ML))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from dataset import CarDetectionDataset, hflip, random_crop_keep_box, random_zoom_out  # noqa: E402
-from make_fake_dataset import make  # noqa: E402
+from make_fake_dataset import make, make_classes_layout  # noqa: E402
+from prepare_data import background_patch, read_annotations  # noqa: E402
 from model import CarDetector, box_iou_pairwise, decode_boxes, detection_loss  # noqa: E402
 from PIL import Image  # noqa: E402
 
@@ -45,6 +46,57 @@ def test_prepare_data_splits(data):
     # .mat boxes are 1-based inclusive -> 0-based edges
     first = next(r for r in rows if r["filename"].endswith("cars_train/00001.jpg"))
     assert float(first["x1"]) >= 0
+
+
+def test_classes_folder_layout_with_background_negatives(tmp_path):
+    root = make_classes_layout(tmp_path / "Stanford Dataset", n_train=40, n_test=20)
+    run("prepare_data.py", "--data-root", root, "--background-negatives", "20")
+    rows = list(csv.DictReader(open(root / "labels.csv")))
+    cars = [r for r in rows if r["has_car"] == "1"]
+    negs = [r for r in rows if r["has_car"] == "0"]
+    assert len(cars) == 60
+    assert sum(r["split"] == "test" for r in cars) == 20
+    assert all("/train/Model" in r["filename"] or "/test/Model" in r["filename"] for r in cars)
+    assert 10 <= len(negs) <= 20 and {r["split"] for r in negs} <= {"train", "val", "test"}
+    for r in negs:
+        assert r["filename"].startswith(f"background_negatives/{r['split']}/")
+        assert (root / r["filename"]).exists()
+    # each patch comes from an image of the same split (no leakage into the test set)
+    car_split = {Path(r["filename"]).stem + "|" + r["filename"].split("/")[2]: r["split"] for r in cars}
+    for r in negs:
+        stem = Path(r["filename"]).stem.removesuffix("_bg")
+        source_split = "test" if r["split"] == "test" else "train"
+        assert any(k.startswith(stem + "|" + source_split) for k in car_split)
+    # running it again regenerates the same patches instead of piling up files
+    run("prepare_data.py", "--data-root", root, "--background-negatives", "20")
+    assert len(list((root / "background_negatives").rglob("*.jpg"))) == len(negs)
+
+
+def test_background_patch_never_overlaps_the_car():
+    rng = random.Random(1)
+    for _ in range(500):
+        w, h = rng.randint(100, 1000), rng.randint(100, 800)
+        x1, y1 = rng.uniform(0, w * 0.8), rng.uniform(0, h * 0.8)
+        box = (x1, y1, rng.uniform(x1 + 5, w), rng.uniform(y1 + 5, h))
+        p = background_patch(w, h, box, rng)
+        if p is None:
+            continue
+        px1, py1, px2, py2 = p
+        assert 0 <= px1 < px2 <= w and 0 <= py1 < py2 <= h
+        assert min(px2 - px1, py2 - py1) >= 63
+        assert max(px2 - px1, py2 - py1) / min(px2 - px1, py2 - py1) <= 2.05
+        overlap_w = min(px2, box[2]) - max(px1, box[0])
+        overlap_h = min(py2, box[3]) - max(py1, box[1])
+        assert overlap_w <= 0 or overlap_h <= 0
+    assert background_patch(300, 200, (0, 0, 300, 200), rng) is None  # car fills the image
+
+
+def test_csv_annotations_are_converted_like_mat(tmp_path):
+    f = tmp_path / "anno_train.csv"
+    f.write_text("00001.jpg,39,116,569,375,14\n00002.jpg,36,116,868,587,3\n")
+    assert read_annotations(f)[0] == {"fname": "00001.jpg", "x1": 38.0, "y1": 115.0, "x2": 569.0, "y2": 375.0}
+    f.write_text("fname,x1,y1,x2,y2,class\n00001.jpg,39,116,569,375,14\n")  # header is skipped
+    assert len(read_annotations(f)) == 1
 
 
 def test_dataset_outputs(data):

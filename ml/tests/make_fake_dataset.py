@@ -47,19 +47,38 @@ def _neg_image(rng: random.Random):
     return img
 
 
-def _write_split(folder: Path, mat_path: Path, n: int, rng: random.Random) -> None:
+def _write_split(folder: Path, mat_path: Path, n: int, rng: random.Random, layout: str = "devkit") -> None:
     folder.mkdir(parents=True, exist_ok=True)
     records = []
     for i in range(1, n + 1):
         img, (x1, y1, x2, y2) = _car_image(rng, grayscale=(i % 10 == 0))
         fname = f"{i:05d}.jpg"
-        img.save(folder / fname, quality=92)
-        records.append((x1, y1, x2, y2, 1, fname))
+        cls = 1 + i % 3
+        # "by classes folder" layout: one subfolder per car model
+        target = folder / f"Model {cls} 2012" if layout == "classes" else folder
+        target.mkdir(exist_ok=True)
+        img.save(target / fname, quality=92)
+        records.append((x1, y1, x2, y2, cls, fname))
+    if layout == "classes":
+        mat_path.parent.mkdir(parents=True, exist_ok=True)
+        with open(mat_path, "w", newline="") as f:  # no header, like the Kaggle files
+            for x1, y1, x2, y2, cls, fname in records:
+                f.write(f"{fname},{x1},{y1},{x2},{y2},{cls}\n")
+        return
     dtype = [("bbox_x1", "O"), ("bbox_y1", "O"), ("bbox_x2", "O"), ("bbox_y2", "O"), ("class", "O"), ("fname", "O")]
     annos = np.array([tuple(np.array([[v]]) if not isinstance(v, str) else np.array([v]) for v in r)
                       for r in records], dtype=dtype).reshape(1, -1)
     mat_path.parent.mkdir(parents=True, exist_ok=True)
     savemat(str(mat_path), {"annotations": annos})
+
+
+def make_classes_layout(out: Path, n_train=60, n_test=30, seed=0) -> Path:
+    """Kaggle "Stanford Car Dataset by classes folder": anno_*.csv + car_data/car_data/{train,test}/<model>/."""
+    rng = random.Random(seed)
+    _write_split(out / "car_data" / "car_data" / "train", out / "anno_train.csv", n_train, rng, "classes")
+    _write_split(out / "car_data" / "car_data" / "test", out / "anno_test.csv", n_test, rng, "classes")
+    (out / "names.csv").write_text("Model 1 2012\nModel 2 2012\nModel 3 2012\n")
+    return out
 
 
 def make(out: Path, n_train=60, n_test=30, n_neg=40, seed=0) -> Path:

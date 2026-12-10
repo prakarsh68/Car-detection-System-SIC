@@ -21,3 +21,7 @@ frontend/.env.local
 .DS_Store
 .ipynb_checkpoints/
 kaggle.json
+
+# Dataset folders kept inside the repo
+Stanford Dataset/
+car_data/
