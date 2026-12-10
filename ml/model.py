@@ -125,3 +125,26 @@ def build_model_from_checkpoint(ckpt: dict) -> CarDetector:
     model.load_state_dict(ckpt["model"])
     model.eval()
     return model
+
+
+# ImageNet classes that count as "a car" in the Stanford Cars sense (cars, SUVs, vans, pickups)
+# plus car parts that only appear on cars. Buses, trucks and trains are left out.
+IMAGENET_CAR_CLASSES = {
+    407: "ambulance", 436: "beach wagon", 468: "cab", 475: "car mirror", 479: "car wheel",
+    511: "convertible", 581: "grille", 609: "jeep", 627: "limousine", 654: "minibus", 656: "minivan",
+    661: "Model T", 675: "moving van", 717: "pickup", 734: "police van", 751: "racer", 817: "sports car",
+}
+
+
+class ImageNetCarScorer(nn.Module):
+    """P(car) from the original ImageNet MobileNetV2 classifier: the summed probability of the
+    car classes above. Needs no training; takes the same normalised input as CarDetector."""
+
+    def __init__(self, pretrained: bool = True):
+        super().__init__()
+        self.net = mobilenet_v2(weights=MobileNet_V2_Weights.IMAGENET1K_V1 if pretrained else None)
+        self.register_buffer("car_idx", torch.tensor(sorted(IMAGENET_CAR_CLASSES)), persistent=False)
+        self.eval()
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        return torch.softmax(self.net(x).float(), dim=1)[:, self.car_idx].sum(dim=1)
