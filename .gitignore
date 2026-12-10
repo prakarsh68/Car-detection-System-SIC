@@ -24,4 +24,7 @@ kaggle.json
 
 # Dataset folders kept inside the repo
 Stanford Dataset/
+Stanford_Dataset/
+**/background_negatives/
+**/labels.csv
 car_data/
